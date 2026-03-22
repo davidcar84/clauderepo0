@@ -1,0 +1,558 @@
+{% extends 'base.html' %}
+{% block title %}Transactions — Wapplet{% endblock %}
+{% block page_title %}Transactions{% endblock %}
+
+{% block header_actions %}
+<button onclick="Wapplet.openAddModal()"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white text-sm font-medium rounded-md hover:bg-indigo-700 transition-colors">
+  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+  </svg>
+  New Transaction
+  <kbd class="hidden sm:inline text-xs bg-indigo-500 px-1 rounded">N</kbd>
+</button>
+{% endblock %}
+
+{% block content %}
+<div x-data="transactionsPage()" x-init="init()">
+
+  {# ── Filters ──────────────────────────────────────────────────────────── #}
+  <form method="GET" id="filter-form"
+        class="bg-white border border-slate-200 rounded-lg p-4 mb-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+    <div>
+      <label class="block text-xs font-medium text-slate-500 mb-1">From</label>
+      <input type="date" name="date_from" value="{{ filters.get('date_from','') }}"
+             class="w-full text-sm border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+    </div>
+    <div>
+      <label class="block text-xs font-medium text-slate-500 mb-1">To</label>
+      <input type="date" name="date_to" value="{{ filters.get('date_to','') }}"
+             class="w-full text-sm border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+    </div>
+    <div>
+      <label class="block text-xs font-medium text-slate-500 mb-1">Type</label>
+      <select name="type"
+              class="w-full text-sm border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        <option value="">All types</option>
+        {% for t in transaction_types %}
+        <option value="{{ t }}" {% if filters.get('type')==t %}selected{% endif %}>
+          {{ t | replace('_', ' ') | title }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="block text-xs font-medium text-slate-500 mb-1">Account</label>
+      <select name="account_id"
+              class="w-full text-sm border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        <option value="">All accounts</option>
+        {% for acc in accounts %}
+        <option value="{{ acc.id }}" {% if filters.get('account_id','')|string == acc.id|string %}selected{% endif %}>
+          {{ acc.name }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="block text-xs font-medium text-slate-500 mb-1">Search</label>
+      <input type="text" name="q" value="{{ filters.get('q','') }}" placeholder="Notes…"
+             class="w-full text-sm border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+    </div>
+    <div class="flex flex-col justify-end gap-1.5">
+      <button type="submit"
+              class="w-full text-sm bg-indigo-600 text-white rounded px-3 py-1.5 hover:bg-indigo-700 transition-colors">
+        Filter
+      </button>
+      <a href="/transactions" class="w-full text-center text-xs text-slate-500 hover:text-slate-700 py-0.5">
+        Clear
+      </a>
+    </div>
+  </form>
+
+  {# ── Bulk action bar ────────────────────────────────────────────────────── #}
+  <div x-show="selectedIds.length > 0" x-cloak
+       class="bg-indigo-50 border border-indigo-200 rounded-lg px-4 py-2 mb-4 flex flex-wrap items-center gap-3 text-sm">
+    <span class="font-medium text-indigo-800">
+      <span x-text="selectedIds.length"></span> selected
+    </span>
+    <button @click="bulkDelete()"
+            class="px-2.5 py-1 bg-red-100 text-red-700 rounded hover:bg-red-200 transition-colors text-xs font-medium">
+      Delete
+    </button>
+    <div class="flex items-center gap-1">
+      <select x-model="bulkTag" class="text-xs border border-indigo-300 rounded px-2 py-1">
+        <option value="">Tag with…</option>
+        {% for item in flat_tags %}
+        <option value="{{ item.tag.id }}">{{ '— ' * item.level }}{{ item.tag.name }}</option>
+        {% endfor %}
+      </select>
+      <button @click="bulkAddTag()" :disabled="!bulkTag"
+              class="px-2.5 py-1 bg-indigo-100 text-indigo-700 rounded hover:bg-indigo-200 transition-colors text-xs font-medium disabled:opacity-40">
+        Apply
+      </button>
+    </div>
+    <div class="flex items-center gap-1">
+      <select x-model="bulkType" class="text-xs border border-indigo-300 rounded px-2 py-1">
+        <option value="">Change type…</option>
+        {% for t in transaction_types %}
+        <option value="{{ t }}">{{ t | replace('_', ' ') | title }}</option>
+        {% endfor %}
+      </select>
+      <button @click="bulkSetType()" :disabled="!bulkType"
+              class="px-2.5 py-1 bg-indigo-100 text-indigo-700 rounded hover:bg-indigo-200 transition-colors text-xs font-medium disabled:opacity-40">
+        Apply
+      </button>
+    </div>
+    <button @click="selectedIds = []" class="ml-auto text-xs text-slate-500 hover:text-slate-700">
+      Clear selection
+    </button>
+  </div>
+
+  {# ── Transaction Table ──────────────────────────────────────────────────── #}
+  <div class="bg-white border border-slate-200 rounded-lg overflow-hidden">
+    {% if transactions %}
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 border-b border-slate-200">
+        <tr>
+          <th class="w-10 px-4 py-3">
+            <input type="checkbox" @change="toggleSelectAll($event)"
+                   :checked="selectedIds.length > 0 && selectedIds.length === {{ transactions|length }}"
+                   class="rounded border-slate-300 text-indigo-600">
+          </th>
+          <th class="px-3 py-3 text-left font-medium text-slate-600 whitespace-nowrap">Date</th>
+          <th class="px-3 py-3 text-left font-medium text-slate-600">Notes</th>
+          <th class="px-3 py-3 text-left font-medium text-slate-600">Account</th>
+          <th class="px-3 py-3 text-left font-medium text-slate-600">Type</th>
+          <th class="px-3 py-3 text-left font-medium text-slate-600">Tags</th>
+          <th class="px-3 py-3 text-right font-medium text-slate-600">Amount</th>
+          <th class="w-16 px-3 py-3"></th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100">
+        {% for txn in transactions %}
+        <tr class="hover:bg-slate-50 group" id="row-{{ txn.id }}">
+          <td class="px-4 py-3">
+            <input type="checkbox" :checked="selectedIds.includes({{ txn.id }})"
+                   @change="toggleSelect({{ txn.id }})"
+                   class="rounded border-slate-300 text-indigo-600">
+          </td>
+          <td class="px-3 py-3 whitespace-nowrap text-slate-500 text-xs">
+            {{ txn.date.strftime('%b %d, %Y') }}
+            {% if txn.is_recurring %}
+            <span title="Recurring" class="ml-1 text-indigo-400">↻</span>
+            {% endif %}
+          </td>
+          <td class="px-3 py-3 max-w-xs">
+            <span class="text-slate-800 truncate block">{{ txn.notes or '—' }}</span>
+          </td>
+          <td class="px-3 py-3 whitespace-nowrap text-slate-600 text-xs">
+            {{ txn.account.name if txn.account else '—' }}
+          </td>
+          <td class="px-3 py-3">
+            <span class="inline-block px-2 py-0.5 rounded text-xs font-medium bg-type-{{ txn.type }}">
+              {{ txn.type | replace('_', ' ') | title }}
+            </span>
+          </td>
+          <td class="px-3 py-3">
+            <div class="flex flex-wrap gap-1">
+              {% for tag in txn.tags %}
+              <span class="inline-block px-1.5 py-0.5 rounded text-xs font-medium"
+                    style="background-color: {{ tag.color }}22; color: {{ tag.color }}">
+                {{ tag.name }}
+              </span>
+              {% endfor %}
+            </div>
+          </td>
+          <td class="px-3 py-3 text-right font-mono font-medium type-{{ txn.type }}">
+            {% if txn.type in ['expense', 'transfer', 'shared_expense'] %}−{% else %}+{% endif %}${{ "%.2f"|format(txn.amount) }}
+          </td>
+          <td class="px-3 py-3 text-right">
+            <div class="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <button @click="openEditModal({{ txn.id }})"
+                      class="p-1 text-slate-400 hover:text-indigo-600 rounded transition-colors" title="Edit">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                </svg>
+              </button>
+              <button @click="deleteTransaction({{ txn.id }})"
+                      class="p-1 text-slate-400 hover:text-red-600 rounded transition-colors" title="Delete">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                </svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    {# Pagination #}
+    {% if pagination.pages > 1 %}
+    <div class="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
+      <span>{{ pagination.total }} transactions</span>
+      <div class="flex items-center gap-1">
+        {% if pagination.has_prev %}
+        <a href="{{ url_for('transactions.index', **dict(request.args, page=pagination.prev_num)) }}"
+           class="px-2.5 py-1 rounded hover:bg-slate-100 transition-colors">← Prev</a>
+        {% endif %}
+        <span class="px-3 py-1 text-xs">Page {{ pagination.page }} of {{ pagination.pages }}</span>
+        {% if pagination.has_next %}
+        <a href="{{ url_for('transactions.index', **dict(request.args, page=pagination.next_num)) }}"
+           class="px-2.5 py-1 rounded hover:bg-slate-100 transition-colors">Next →</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% else %}
+    <div class="py-16 text-center text-slate-400">
+      <svg class="w-12 h-12 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+              d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+      </svg>
+      <p class="text-sm font-medium">No transactions yet</p>
+      <p class="text-xs mt-1">Press <kbd class="bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded text-xs">N</kbd> to add your first transaction</p>
+    </div>
+    {% endif %}
+  </div>
+
+  {# ── Add / Edit Modal ────────────────────────────────────────────────────── #}
+  <div x-show="modalOpen" x-cloak
+       class="fixed inset-0 z-50 flex items-center justify-center p-4"
+       @keydown.escape.window="modalOpen = false">
+    <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" @click="modalOpen = false"></div>
+    <div class="relative bg-white rounded-xl shadow-2xl w-full max-w-lg"
+         @click.stop>
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+        <h2 class="font-semibold text-slate-800" x-text="editId ? 'Edit Transaction' : 'New Transaction'"></h2>
+        <button @click="modalOpen = false" class="text-slate-400 hover:text-slate-600">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <form @submit.prevent="saveTransaction()" class="p-5 space-y-4">
+        <div class="grid grid-cols-2 gap-4">
+          <!-- Amount -->
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Amount *</label>
+            <div class="relative">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm">$</span>
+              <input type="number" step="0.01" min="0" x-model="form.amount" required
+                     class="w-full pl-7 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                     placeholder="0.00" x-ref="amountInput">
+            </div>
+          </div>
+          <!-- Date -->
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Date *</label>
+            <input type="date" x-model="form.date" required
+                   class="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-300">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-4">
+          <!-- Type -->
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Type *</label>
+            <select x-model="form.type" required
+                    class="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-300">
+              {% for t in transaction_types %}
+              <option value="{{ t }}">{{ t | replace('_', ' ') | title }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <!-- Account -->
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Account *</label>
+            <select x-model="form.account_id" required
+                    class="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-300">
+              <option value="">Select account…</option>
+              {% for acc in accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <!-- Tags -->
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Tags</label>
+          <div class="border border-slate-300 rounded-md p-2 min-h-10 flex flex-wrap gap-1 cursor-text"
+               @click="$refs.tagSearch.focus()">
+            <template x-for="tid in form.tag_ids" :key="tid">
+              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium"
+                    :style="tagStyle(tid)">
+                <span x-text="tagName(tid)"></span>
+                <button type="button" @click.stop="removeTag(tid)" class="opacity-60 hover:opacity-100 leading-none">×</button>
+              </span>
+            </template>
+            <input type="text" x-ref="tagSearch" x-model="tagSearch"
+                   placeholder="Add tag…"
+                   class="flex-1 min-w-24 outline-none text-sm py-0.5 px-1"
+                   @focus="tagDropdown = true"
+                   @blur="setTimeout(() => tagDropdown = false, 150)">
+          </div>
+          <div x-show="tagDropdown && filteredTags.length > 0" x-cloak
+               class="absolute z-20 mt-1 bg-white border border-slate-200 rounded-md shadow-lg max-h-48 overflow-y-auto w-64">
+            <template x-for="item in filteredTags" :key="item.id">
+              <div class="px-3 py-1.5 text-sm hover:bg-slate-50 cursor-pointer flex items-center gap-2"
+                   @click="addTag(item)">
+                <span class="w-2 h-2 rounded-full flex-shrink-0"
+                      :style="`background-color: ${item.color}`"></span>
+                <span :style="`padding-left: ${item.level * 12}px`" x-text="item.name"></span>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- Notes -->
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Notes</label>
+          <input type="text" x-model="form.notes"
+                 class="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                 placeholder="Description, merchant…">
+        </div>
+
+        <!-- Recurring -->
+        <label class="flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+          <input type="checkbox" x-model="form.is_recurring" class="rounded border-slate-300 text-indigo-600">
+          Mark as recurring
+        </label>
+
+        <!-- Error message -->
+        <p x-show="formError" x-text="formError" class="text-xs text-red-600 bg-red-50 rounded px-3 py-2"></p>
+
+        <div class="flex justify-end gap-3 pt-2">
+          <button type="button" @click="modalOpen = false"
+                  class="px-4 py-2 text-sm text-slate-600 hover:text-slate-800 rounded-md transition-colors">
+            Cancel
+          </button>
+          <button type="submit" :disabled="saving"
+                  class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors disabled:opacity-60 font-medium">
+            <span x-text="saving ? 'Saving…' : (editId ? 'Update' : 'Add Transaction')"></span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Flat tags pre-serialized by the server
+const TAGS_DATA = {{ flat_tags_json | tojson }};
+
+const CSRF_TOKEN = '{{ csrf_token() }}';
+
+function transactionsPage() {
+  return {
+    // Selection
+    selectedIds: [],
+    bulkTag: '',
+    bulkType: '',
+
+    // Modal
+    modalOpen: false,
+    editId: null,
+    saving: false,
+    formError: '',
+
+    // Tag selector
+    tagSearch: '',
+    tagDropdown: false,
+
+    form: {
+      amount: '',
+      date: new Date().toISOString().split('T')[0],
+      type: 'expense',
+      account_id: '{{ accounts[0].id if accounts else "" }}',
+      notes: '',
+      is_recurring: false,
+      tag_ids: [],
+    },
+
+    get filteredTags() {
+      const q = this.tagSearch.toLowerCase();
+      return TAGS_DATA.filter(t =>
+        !this.form.tag_ids.includes(t.id) &&
+        (!q || t.name.toLowerCase().includes(q))
+      );
+    },
+
+    init() {
+      // Keyboard shortcut: N = new transaction
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'n' && !this.modalOpen && !['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)) {
+          e.preventDefault();
+          this.openAddModal();
+        }
+      });
+      // Header button custom event
+      document.addEventListener('wapplet:open-add', () => this.openAddModal());
+    },
+
+    openAddModal() {
+      this.editId = null;
+      this.formError = '';
+      this.form = {
+        amount: '',
+        date: new Date().toISOString().split('T')[0],
+        type: 'expense',
+        account_id: '{{ accounts[0].id if accounts else "" }}',
+        notes: '',
+        is_recurring: false,
+        tag_ids: [],
+      };
+      this.modalOpen = true;
+      this.$nextTick(() => this.$refs.amountInput && this.$refs.amountInput.focus());
+    },
+
+    async openEditModal(id) {
+      this.editId = id;
+      this.formError = '';
+      try {
+        const res = await fetch(`/api/transactions/${id}`);
+        const data = await res.json();
+        this.form = {
+          amount: data.amount,
+          date: data.date.split('T')[0],
+          type: data.type,
+          account_id: String(data.account_id),
+          notes: data.notes || '',
+          is_recurring: data.is_recurring,
+          tag_ids: data.tag_ids || [],
+        };
+        this.modalOpen = true;
+      } catch(err) {
+        alert('Failed to load transaction');
+      }
+    },
+
+    async saveTransaction() {
+      this.saving = true;
+      this.formError = '';
+      const payload = {
+        amount: this.form.amount,
+        date: this.form.date,
+        type: this.form.type,
+        account_id: this.form.account_id,
+        notes: this.form.notes,
+        is_recurring: this.form.is_recurring,
+        tag_ids: this.form.tag_ids,
+      };
+
+      try {
+        const url = this.editId ? `/api/transactions/${this.editId}` : '/api/transactions';
+        const method = this.editId ? 'PUT' : 'POST';
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.formError = (data.errors || [data.error]).join('; ');
+          return;
+        }
+        this.modalOpen = false;
+        window.location.reload();
+      } catch(err) {
+        this.formError = 'Network error. Please try again.';
+      } finally {
+        this.saving = false;
+      }
+    },
+
+    async deleteTransaction(id) {
+      if (!confirm('Delete this transaction?')) return;
+      await fetch(`/api/transactions/${id}`, {
+        method: 'DELETE',
+        headers: { 'X-CSRFToken': CSRF_TOKEN },
+      });
+      document.getElementById(`row-${id}`)?.remove();
+      this.selectedIds = this.selectedIds.filter(i => i !== id);
+    },
+
+    toggleSelect(id) {
+      if (this.selectedIds.includes(id)) {
+        this.selectedIds = this.selectedIds.filter(i => i !== id);
+      } else {
+        this.selectedIds.push(id);
+      }
+    },
+
+    toggleSelectAll(e) {
+      if (e.target.checked) {
+        this.selectedIds = [{% for txn in transactions %}{{ txn.id }},{% endfor %}];
+      } else {
+        this.selectedIds = [];
+      }
+    },
+
+    async bulkAction(action, extra = {}) {
+      if (!this.selectedIds.length) return;
+      const res = await fetch('/api/transactions/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+        body: JSON.stringify({ action, ids: this.selectedIds, ...extra }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        window.location.reload();
+      } else {
+        alert(data.error || 'Bulk action failed');
+      }
+    },
+
+    bulkDelete() {
+      if (confirm(`Delete ${this.selectedIds.length} transaction(s)?`))
+        this.bulkAction('delete');
+    },
+
+    bulkAddTag() {
+      if (this.bulkTag) this.bulkAction('add_tag', { tag_id: this.bulkTag });
+    },
+
+    bulkSetType() {
+      if (this.bulkType) this.bulkAction('set_type', { type: this.bulkType });
+    },
+
+    // Tag selector helpers
+    addTag(item) {
+      if (!this.form.tag_ids.includes(item.id)) {
+        this.form.tag_ids.push(item.id);
+      }
+      this.tagSearch = '';
+    },
+
+    removeTag(id) {
+      this.form.tag_ids = this.form.tag_ids.filter(t => t !== id);
+    },
+
+    tagName(id) {
+      return TAGS_DATA.find(t => t.id === id)?.name || id;
+    },
+
+    tagStyle(id) {
+      const tag = TAGS_DATA.find(t => t.id === id);
+      if (!tag) return '';
+      return `background-color: ${tag.color}22; color: ${tag.color}`;
+    },
+  };
+}
+
+// Global accessor for header button — Alpine v3 uses _x_dataStack
+window.Wapplet = {
+  openAddModal() {
+    document.dispatchEvent(new CustomEvent('wapplet:open-add'));
+  }
+};
+</script>
+{% endblock %}
